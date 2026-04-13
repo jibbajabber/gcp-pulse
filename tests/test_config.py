@@ -5,24 +5,29 @@ import pathlib
 import sys
 import tempfile
 import unittest
-from datetime import date
+from datetime import UTC, datetime
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
 
 from gcp_pulse.config import (
     get_api_summary_config,
+    get_rolling_window,
     parse_credentials_file,
-    parse_report_date,
+    parse_days,
 )
 
 
 class ConfigTests(unittest.TestCase):
-    def test_parse_report_date_accepts_iso_date(self) -> None:
-        self.assertEqual(parse_report_date("2026-04-11"), date(2026, 4, 11))
-
-    def test_parse_report_date_rejects_invalid_date(self) -> None:
+    def test_parse_days_rejects_non_numeric_value(self) -> None:
         with self.assertRaises(argparse.ArgumentTypeError):
-            parse_report_date("11-04-2026")
+            parse_days("abc")
+
+    def test_parse_days_rejects_zero(self) -> None:
+        with self.assertRaises(argparse.ArgumentTypeError):
+            parse_days("0")
+
+    def test_parse_days_accepts_positive_integer(self) -> None:
+        self.assertEqual(parse_days("7"), 7)
 
     def test_parse_credentials_file_accepts_existing_file(self) -> None:
         with tempfile.NamedTemporaryFile() as tmp:
@@ -33,21 +38,38 @@ class ConfigTests(unittest.TestCase):
             parse_credentials_file("/tmp/does-not-exist.json")
 
     def test_get_api_summary_config_requires_project(self) -> None:
-        args = argparse.Namespace(project=None, date="2026-04-11", credentials_file=None)
+        args = argparse.Namespace(project=None, days=1, credentials_file=None)
 
         with self.assertRaises(ValueError):
             get_api_summary_config(args)
+
+    def test_get_rolling_window_uses_trailing_days(self) -> None:
+        end_time = datetime(2026, 4, 13, 15, 0, 0, tzinfo=UTC)
+
+        self.assertEqual(
+            get_rolling_window(end_time, 7),
+            (
+                datetime(2026, 4, 6, 15, 0, 0, tzinfo=UTC),
+                datetime(2026, 4, 13, 15, 0, 0, tzinfo=UTC),
+            ),
+        )
 
     def test_get_api_summary_config_builds_config(self) -> None:
         with tempfile.NamedTemporaryFile() as tmp:
             args = argparse.Namespace(
                 project="demo-project",
-                date="2026-04-11",
+                days="7",
                 credentials_file=tmp.name,
             )
 
-            config = get_api_summary_config(args)
+            with unittest.mock.patch(
+                "gcp_pulse.config.get_current_utc_time",
+                return_value=datetime(2026, 4, 13, 15, 0, 0, tzinfo=UTC),
+            ):
+                config = get_api_summary_config(args)
 
-            self.assertEqual(config.project_id, "demo-project")
-            self.assertEqual(config.report_date, date(2026, 4, 11))
-            self.assertEqual(config.credentials_file, pathlib.Path(tmp.name))
+        self.assertEqual(config.project_id, "demo-project")
+        self.assertEqual(config.start_time, datetime(2026, 4, 6, 15, 0, 0, tzinfo=UTC))
+        self.assertEqual(config.end_time, datetime(2026, 4, 13, 15, 0, 0, tzinfo=UTC))
+        self.assertEqual(config.days, 7)
+        self.assertEqual(config.credentials_file, pathlib.Path(tmp.name))

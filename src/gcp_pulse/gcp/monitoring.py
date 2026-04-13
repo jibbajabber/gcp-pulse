@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import datetime
 from pathlib import Path
 
 from gcp_pulse.reporting import (
     ApiUsageBreakdownEntry,
-    DailyApiUsageSummary,
+    ApiUsageSummary,
     sort_api_usage_breakdown,
 )
 
@@ -48,22 +48,14 @@ def build_request_count_filter() -> str:
     )
 
 
-def get_daily_window(report_date: date) -> tuple[datetime, datetime]:
-    """Return the UTC start and exclusive end time for a reporting date."""
-    start = datetime.combine(report_date, time.min, tzinfo=UTC)
-    end = start + timedelta(days=1)
-    return start, end
-
-
-def build_time_interval(report_date: date):
-    """Build a Monitoring TimeInterval for the report date."""
+def build_time_interval(start_time: datetime, end_time: datetime):
+    """Build a Monitoring TimeInterval for the report window."""
     monitoring_v3 = _import_monitoring_v3()
 
-    start, end = get_daily_window(report_date)
     return monitoring_v3.TimeInterval(
         {
-            "start_time": {"seconds": int(start.timestamp())},
-            "end_time": {"seconds": int(end.timestamp())},
+            "start_time": {"seconds": int(start_time.timestamp())},
+            "end_time": {"seconds": int(end_time.timestamp())},
         }
     )
 
@@ -112,12 +104,13 @@ def extract_service_name(series) -> str:
     return labels.get("service", "unknown")
 
 
-def fetch_daily_api_usage_summary(
+def fetch_api_usage_summary(
     project_id: str,
-    report_date: date,
+    start_time: datetime,
+    end_time: datetime,
     credentials_file: Path | None = None,
-) -> DailyApiUsageSummary:
-    """Fetch a daily API usage summary from Cloud Monitoring."""
+) -> ApiUsageSummary:
+    """Fetch an API usage summary from Cloud Monitoring."""
     monitoring_v3 = _import_monitoring_v3()
 
     client = build_metric_service_client(credentials_file)
@@ -125,7 +118,7 @@ def fetch_daily_api_usage_summary(
         request={
             "name": build_project_name(project_id),
             "filter": build_request_count_filter(),
-            "interval": build_time_interval(report_date),
+            "interval": build_time_interval(start_time, end_time),
             "view": monitoring_v3.ListTimeSeriesRequest.TimeSeriesView.FULL,
             "aggregation": build_daily_aggregation(),
         }
@@ -136,7 +129,7 @@ def fetch_daily_api_usage_summary(
         if not series.points:
             continue
         service_name = extract_service_name(series)
-        point_value = extract_point_value(series.points[0])
+        point_value = sum(extract_point_value(point) for point in series.points)
         service_totals[service_name] = service_totals.get(service_name, 0) + point_value
 
     breakdown = sort_api_usage_breakdown(
@@ -144,9 +137,10 @@ def fetch_daily_api_usage_summary(
         for service, request_count in service_totals.items()
     )
 
-    return DailyApiUsageSummary(
+    return ApiUsageSummary(
         project_id=project_id,
-        report_date=report_date,
+        start_time=start_time,
+        end_time=end_time,
         total_requests=sum(service_totals.values()),
         breakdown=breakdown,
     )

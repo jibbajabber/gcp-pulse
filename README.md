@@ -8,6 +8,7 @@ Feature progress:
 
 - Feature 1: CLI scaffold with handler dispatch and unit tests - complete
 - Feature 2: GCP API summary retrieval - complete
+- Feature 3: configurable reporting window - complete
 
 ## Setup
 
@@ -46,18 +47,20 @@ Expected output:
 
 ```text
 Project: my-project
-Date: 2026-04-11 17:33:38
+Period: 2026-04-12 17:33:38 UTC to 2026-04-13 17:33:38 UTC
 Total API requests: 12345
 Breakdown by API:
 - compute.googleapis.com: 12000
 - storage.googleapis.com: 345
 ```
 
-You can also provide an explicit reporting date:
+Request a longer rolling window:
 
 ```bash
-python3 -m gcp_pulse.cli --api-summary --project my-project --date 2026-04-11
+python3 -m gcp_pulse.cli --api-summary --project my-project --days 7
 ```
+
+`--days` must be a positive integer. The default is `1`, which reports the last 24 hours from the current time. `--days 7` reports the last 7 x 24 hours from the current time.
 
 ## GCP Access
 
@@ -66,6 +69,7 @@ The current implementation queries Cloud Monitoring for:
 - `serviceruntime.googleapis.com/api/request_count`
 
 It targets the `consumed_api` monitored resource, groups by API service name, and aggregates the previous UTC day by default.
+It targets the `consumed_api` monitored resource and aggregates a rolling trailing window ending at the current time.
 
 For least-privilege access, start with:
 

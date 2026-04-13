@@ -3,7 +3,7 @@ from __future__ import annotations
 import pathlib
 import sys
 import unittest
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
@@ -15,10 +15,10 @@ from gcp_pulse.gcp.monitoring import (
     build_metric_service_client,
     build_project_name,
     build_request_count_filter,
+    build_time_interval,
     extract_service_name,
     extract_point_value,
-    fetch_daily_api_usage_summary,
-    get_daily_window,
+    fetch_api_usage_summary,
 )
 
 
@@ -96,11 +96,23 @@ class MonitoringTests(unittest.TestCase):
             ),
         )
 
-    def test_get_daily_window_uses_utc_boundaries(self) -> None:
-        start, end = get_daily_window(date(2026, 4, 11))
+    def test_build_time_interval_uses_given_timestamps(self) -> None:
+        with patch(
+            "gcp_pulse.gcp.monitoring._import_monitoring_v3",
+            return_value=_FakeMonitoringModule,
+        ):
+            interval = build_time_interval(
+                datetime(2026, 4, 6, 15, 0, 0, tzinfo=UTC),
+                datetime(2026, 4, 13, 15, 0, 0, tzinfo=UTC),
+            )
 
-        self.assertEqual(start, datetime(2026, 4, 11, 0, 0, tzinfo=UTC))
-        self.assertEqual(end, datetime(2026, 4, 12, 0, 0, tzinfo=UTC))
+        self.assertEqual(
+            interval.value,
+            {
+                "start_time": {"seconds": int(datetime(2026, 4, 6, 15, 0, 0, tzinfo=UTC).timestamp())},
+                "end_time": {"seconds": int(datetime(2026, 4, 13, 15, 0, 0, tzinfo=UTC).timestamp())},
+            },
+        )
 
     def test_extract_point_value_prefers_int64(self) -> None:
         point = _FakePoint(_FakeValue(int64_value=42, double_value=42.8))
@@ -148,12 +160,15 @@ class MonitoringTests(unittest.TestCase):
             {"credentials": "creds:/tmp/service-account.json"},
         )
 
-    def test_fetch_daily_api_usage_summary_groups_by_service(self) -> None:
+    def test_fetch_api_usage_summary_groups_by_service(self) -> None:
         client = _FakeMetricServiceClient()
         client.series = [
-            _FakeSeries([_FakePoint(_FakeValue(int64_value=20))], service="compute.googleapis.com"),
+            _FakeSeries(
+                [_FakePoint(_FakeValue(int64_value=20)), _FakePoint(_FakeValue(int64_value=2))],
+                service="compute.googleapis.com",
+            ),
             _FakeSeries([_FakePoint(_FakeValue(int64_value=5))], service="storage.googleapis.com"),
-            _FakeSeries([_FakePoint(_FakeValue(int64_value=2))], service="compute.googleapis.com"),
+            _FakeSeries([_FakePoint(_FakeValue(int64_value=3))], service="compute.googleapis.com"),
             _FakeSeries([], service="ignored.googleapis.com"),
         ]
 
@@ -164,13 +179,18 @@ class MonitoringTests(unittest.TestCase):
             "gcp_pulse.gcp.monitoring.build_metric_service_client",
             return_value=client,
         ):
-            summary = fetch_daily_api_usage_summary("demo-project", date(2026, 4, 11))
+            summary = fetch_api_usage_summary(
+                "demo-project",
+                datetime(2026, 4, 6, 15, 0, 0, tzinfo=UTC),
+                datetime(2026, 4, 13, 15, 0, 0, tzinfo=UTC),
+            )
 
         self.assertEqual(summary.project_id, "demo-project")
-        self.assertEqual(summary.report_date, date(2026, 4, 11))
-        self.assertEqual(summary.total_requests, 27)
+        self.assertEqual(summary.start_time, datetime(2026, 4, 6, 15, 0, 0, tzinfo=UTC))
+        self.assertEqual(summary.end_time, datetime(2026, 4, 13, 15, 0, 0, tzinfo=UTC))
+        self.assertEqual(summary.total_requests, 30)
         self.assertEqual(summary.breakdown[0].service, "compute.googleapis.com")
-        self.assertEqual(summary.breakdown[0].request_count, 22)
+        self.assertEqual(summary.breakdown[0].request_count, 25)
         self.assertEqual(summary.breakdown[1].service, "storage.googleapis.com")
         self.assertEqual(summary.breakdown[1].request_count, 5)
 

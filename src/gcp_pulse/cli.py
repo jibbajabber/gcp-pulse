@@ -22,14 +22,14 @@ def get_arg_parser() -> argparse.ArgumentParser:
         help="GCP project identifier.",
     )
     parser.add_argument(
-        "--date",
-        default=None,
-        help="Reporting date in YYYY-MM-DD format. Defaults to the previous UTC day.",
-    )
-    parser.add_argument(
         "--credentials-file",
         default=None,
         help="Path to a service account JSON key file. Defaults to Application Default Credentials.",
+    )
+    parser.add_argument(
+        "--days",
+        default=1,
+        help="Number of trailing 24-hour periods to include. Defaults to 1.",
     )
     parser.set_defaults(handler_function=api_summary)
     return parser
