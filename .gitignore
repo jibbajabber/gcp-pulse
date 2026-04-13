@@ -1,0 +1,9 @@
+.venv/
+.idea/
+
+__pycache__/
+*.py[cod]
+
+src/gcp_pulse.egg-info/
+build/
+dist/
