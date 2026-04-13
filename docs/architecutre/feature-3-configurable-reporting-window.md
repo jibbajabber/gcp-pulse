@@ -2,20 +2,21 @@
 
 ## Summary
 
-Extend the CLI so API usage totals can be reported for a configurable number of days instead of only a single day. The default behaviour should remain the current one-day summary, while allowing callers to request an N-day reporting window with minimal extra configuration.
+Extend the CLI so API usage totals can be reported for a configurable rolling window instead of only a single daily summary. The default behaviour should report the last 24 hours from the current time, while allowing callers to request the last N days of data with minimal extra configuration.
 
 ## Goals
 
 - Allow the CLI to report usage totals for more than one day.
-- Keep the default one-day behaviour unchanged for backwards compatibility.
-- Define clear rules for how `--date` and the new day-window setting interact.
+- Make the default report cover the last 24 hours from the current time.
+- Define clear rolling-window semantics for the new day-window setting.
 - Preserve the current total and per-API breakdown output, but make the reporting period explicit.
 - Keep the implementation simple and easy to test.
 
 ## Non-Goals
 
 - No hourly reporting.
-- No arbitrary start-date and end-date range selection yet.
+- No arbitrary start-time and end-time range selection yet.
+- No completed UTC calendar day reporting in this feature.
 - No trend charts, comparisons, or day-by-day breakdown output yet.
 - No scheduling or persistent configuration storage yet.
 
@@ -27,7 +28,7 @@ The current utility reports usage for a single reporting day only. That is suffi
 - which APIs were used most heavily over the last 30 days
 - what total usage looked like over a recent period ending on a specific date
 
-Users should be able to request a multi-day total without having to run the tool repeatedly and combine the numbers themselves.
+Users should be able to request a multi-day rolling total without having to run the tool repeatedly and combine the numbers themselves.
 
 ## Proposed CLI Behaviour
 
@@ -39,31 +40,28 @@ Rules:
 
 - `--days` must be an integer greater than or equal to `1`
 - the default value should be `1`
-- when `--days 1` is used, behaviour should match the current implementation
-- when `--date` is omitted, the reporting window should end on the previous UTC day, consistent with current behaviour
-- when `--date YYYY-MM-DD` is provided, that date should be treated as the inclusive end of the reporting window
+- when `--days 1` is used, the reporting window is the last 24 hours from the current time
+- when `--days 7` is used, the reporting window is the last 7 x 24 hours from the current time
+- this feature does not add `--date`, `--start-date`, or `--end-date`
 
 Examples:
 
 ```bash
 python3 -m gcp_pulse.cli --api-summary --project my-project
 python3 -m gcp_pulse.cli --api-summary --project my-project --days 7
-python3 -m gcp_pulse.cli --api-summary --project my-project --date 2026-04-11 --days 30
+python3 -m gcp_pulse.cli --api-summary --project my-project --days 30
 ```
 
 ## Reporting Window Semantics
 
-The reporting window should be defined as a count of completed UTC calendar days.
+The reporting window should be defined as a rolling duration ending at the current time.
 
 Examples:
 
-- if `--date 2026-04-11 --days 1` is used, the reporting window is `2026-04-11`
-- if `--date 2026-04-11 --days 7` is used, the reporting window is `2026-04-05` through `2026-04-11`, inclusive
-- if `--date` is omitted and today is `2026-04-13` UTC, then:
-  - `--days 1` reports `2026-04-12`
-  - `--days 7` reports `2026-04-06` through `2026-04-12`
+- if the current time is `2026-04-13 15:00:00 UTC` and `--days 1` is used, the reporting window is `2026-04-12 15:00:00 UTC` through `2026-04-13 15:00:00 UTC`
+- if the current time is `2026-04-13 15:00:00 UTC` and `--days 7` is used, the reporting window is `2026-04-06 15:00:00 UTC` through `2026-04-13 15:00:00 UTC`
 
-This keeps the tool focused on completed daily windows and avoids partial-day ambiguity.
+This keeps the tool aligned with the operational question users actually want answered: what happened over the last N days from right now.
 
 ## Proposed Implementation Direction
 
@@ -72,7 +70,7 @@ Implement the feature by extending the existing configuration, Monitoring query 
 - configuration layer:
   - add `days` to the validated summary configuration
   - validate that `days >= 1`
-  - compute the reporting window from `report_date` and `days`
+  - compute the rolling reporting window from the current time and `days`
 - GCP client layer:
   - request a Monitoring interval spanning the whole window
   - continue using `serviceruntime.googleapis.com/api/request_count`
@@ -88,11 +86,11 @@ Implement the feature by extending the existing configuration, Monitoring query 
 
 The output should make the reporting window explicit.
 
-For a one-day report, the output can remain close to the current format:
+For a one-day rolling report, the output should show the time range clearly:
 
 ```text
 Project: my-project
-Date: 2026-04-11 17:33:38
+Period: 2026-04-12 15:00:00 UTC to 2026-04-13 15:00:00 UTC
 Total API requests: 12345
 Breakdown by API:
 - compute.googleapis.com: 12000
@@ -103,21 +101,21 @@ For a multi-day report, the output should use a period label instead of implying
 
 ```text
 Project: my-project
-Period: 2026-04-05 to 2026-04-11 17:33:38
+Period: 2026-04-06 15:00:00 UTC to 2026-04-13 15:00:00 UTC
 Total API requests: 84567
 Breakdown by API:
 - compute.googleapis.com: 80123
 - storage.googleapis.com: 4444
 ```
 
-The exact label text can be finalised during implementation, but the distinction between a single day and a multi-day window should be clear.
+The exact timestamp formatting can be finalised during implementation, but the rolling time window should be explicit.
 
 ## Design Notes
 
-- Backwards compatibility matters: existing one-day usage should keep working without new flags.
 - The implementation should avoid introducing separate code paths for one day versus many days when a shared interval-based approach is sufficient.
 - The formatter should remain simple text output.
 - The breakdown should remain sorted by request count descending.
+- This feature intentionally prefers rolling windows over completed-day reporting because that better matches the immediate operational use case.
 
 ## Validation And Error Handling
 
@@ -134,8 +132,8 @@ Error messages should be explicit that `--days` must be a positive integer.
 ## Acceptance Criteria
 
 - The CLI accepts an optional `--days` argument.
-- The default behaviour remains a one-day report ending on the previous UTC day.
-- `--date` and `--days` together define an inclusive reporting window ending on the given date.
+- The default behaviour becomes a rolling 24-hour report ending at the current time.
+- `--days` defines a rolling window of `N x 24` hours ending at the current time.
 - The Monitoring retrieval logic can aggregate totals across the full requested window.
 - The output makes the reporting period clear for both one-day and multi-day reports.
 - Unit tests cover argument validation, reporting-window calculation, and summary formatting for both one-day and multi-day cases.
@@ -144,11 +142,12 @@ Error messages should be explicit that `--days` must be a positive integer.
 
 - The Monitoring aggregation settings may need to be adjusted so multi-day totals are computed correctly without double-counting.
 - A large reporting window could increase the number of returned aligned points or time series, which may affect query cost and latency.
-- The final output label may need a small formatting decision:
-  - keep `Date:` for one day and use `Period:` for multi-day output
-  - or always use `Period:` for consistency
+- The final output label and timestamp formatting may need a small formatting decision:
+  - always use `Period:` for consistency
+  - choose whether timestamps should be rendered in UTC only or in a configurable local format
 
 ## Follow-On Work
 
-- Add support for explicit start and end dates if users need calendar-range queries beyond an N-day window.
+- Add support for explicit start and end times if users need arbitrary ranges beyond an N-day rolling window.
+- Consider a separate completed-day reporting mode if users later need UTC calendar day summaries.
 - Consider optional day-by-day output if aggregated N-day totals are not sufficient.
